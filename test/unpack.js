@@ -3806,3 +3806,105 @@ for (const strict of [true, false]) {
     }
   }
 }
+
+// win32: the aborted entry's file handle is still open when tap removes the
+// testdir (EPERM), so the abort tests keep their fixture dir there.
+t.test('max decompression ratio', t => {
+  const makeCompressedBomb = () => {
+    const payload = Buffer.alloc(8 * 1024 * 1024)
+    return require('zlib').gzipSync(
+      makeTar([
+        {
+          path: 'bomb',
+          size: payload.length,
+          type: 'File',
+        },
+        payload,
+        '',
+        '',
+      ]),
+    )
+  }
+  const data = makeCompressedBomb()
+
+  t.test('aborts compressed bombs by default', {
+    saveFixture: process.platform === 'win32',
+  }, t => {
+    t.plan(2)
+    const cwd = t.testdir({})
+    new Unpack({ cwd })
+      .once('error', er =>
+        t.match(er, {
+          tarCode: 'TAR_ABORT',
+          recoverable: false,
+          message: /max decompression ratio exceeded/,
+        }),
+      )
+      .end(data)
+
+    t.throws(
+      () => new UnpackSync({ cwd }).end(data),
+      {
+        tarCode: 'TAR_ABORT',
+        recoverable: false,
+        message: /max decompression ratio exceeded/,
+      },
+      'sync throws',
+    )
+  })
+
+  t.test('can be disabled explicitly', t => {
+    const cwd = t.testdir({})
+    const u = new Unpack({
+      cwd,
+      maxDecompressionRatio: Infinity,
+    })
+    u.on('error', er => t.fail(er.message))
+    u.on('close', () => {
+      t.equal(fs.statSync(path.resolve(cwd, 'bomb')).size, 8 * 1024 * 1024)
+      t.end()
+    })
+    u.end(data)
+  })
+
+  t.end()
+})
+
+t.test('aborting disposes the decompressor so it stops expanding', {
+  saveFixture: process.platform === 'win32',
+}, t => {
+  // CVE-2026-59873 v7.5.20 follow-up: abort() must dispose the unzip stream,
+  // otherwise (in async mode) minizlib keeps expanding the whole bomb into
+  // memory after the ratio abort fires.
+  const payloadSize = 20 * 1024 * 1024
+  const payload = Buffer.alloc(payloadSize)
+  const data = require('zlib').gzipSync(makeTar([
+    {
+      path: 'bomb',
+      size: payloadSize,
+      type: 'File',
+    },
+    payload,
+    '',
+    '',
+  ]))
+  const cwd = t.testdir({})
+  const u = new Unpack({ cwd, maxDecompressionRatio: 2 })
+  let aborted = false
+  u.on('error', er => {
+    aborted = er.tarCode === 'TAR_ABORT'
+  })
+  u.end(data)
+  // give any un-disposed decompressor time to keep expanding; with the fix the
+  // decompressed byte count stays pinned near where the ratio tripped.
+  setTimeout(() => {
+    t.ok(aborted, 'aborted with TAR_ABORT')
+    const sym = Object.getOwnPropertySymbols(u)
+      .filter(s => s.toString() === 'Symbol(decompressedBytesRead)')[0]
+    t.ok(
+      u[sym] < payloadSize,
+      `decompression stopped early: ${u[sym]} < ${payloadSize}`
+    )
+    t.end()
+  }, 500)
+})

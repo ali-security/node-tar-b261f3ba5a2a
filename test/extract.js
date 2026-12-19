@@ -5,6 +5,7 @@ const nock = require('nock')
 const x = require('../lib/extract.js')
 const Pax = require('../lib/pax.js')
 const makeTar = require('./make-tar.js')
+const zlib = require('zlib')
 const path = require('path')
 const fs = require('fs')
 const extractdir = path.resolve(__dirname, 'fixtures/extract')
@@ -396,3 +397,60 @@ for (const strict of [true, false]) {
     }
   }
 }
+// win32: the aborted entry's file handle is still open when tap removes the
+// testdir (EPERM), so the abort tests keep their fixture dir there.
+t.test('max decompression ratio', async t => {
+  const makeCompressedBomb = () => {
+    const payload = Buffer.alloc(8 * 1024 * 1024)
+    return zlib.gzipSync(
+      makeTar([
+        {
+          path: 'bomb',
+          size: payload.length,
+          type: 'File',
+        },
+        payload,
+        '',
+        '',
+      ]),
+    )
+  }
+  const bomb = makeCompressedBomb()
+  const file = path.resolve(extractdir, 'bomb.tgz')
+
+  await mkdirp(extractdir)
+  fs.writeFileSync(file, bomb)
+  t.teardown(() => rimraf(file))
+
+  t.test('file extraction aborts by default', {
+    saveFixture: process.platform === 'win32',
+  }, async t => {
+    const cwd = t.testdir({})
+    t.throws(
+      () => x({ sync: true, file, cwd }),
+      {
+        tarCode: 'TAR_ABORT',
+        recoverable: false,
+        message: /max decompression ratio exceeded/,
+      },
+      'sync throws',
+    )
+    await t.rejects(x({ file, cwd }), {
+      tarCode: 'TAR_ABORT',
+      recoverable: false,
+      message: /max decompression ratio exceeded/,
+    })
+  })
+
+  t.test('file extraction can disable the limit explicitly', async t => {
+    const cwd = t.testdir({})
+    await x({
+      file,
+      cwd,
+      maxDecompressionRatio: Infinity,
+    })
+    t.equal(fs.statSync(path.resolve(cwd, 'bomb')).size, 8 * 1024 * 1024)
+  })
+
+  t.end()
+})
