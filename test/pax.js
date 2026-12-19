@@ -311,3 +311,69 @@ t.test('no negative size', t => {
   })
   t.end()
 })
+
+t.test('string fields stay string', t => {
+  t.same(
+    Pax.parse(
+      '14 path=12345\n18 linkpath=54321\n13 WAT=12345\n15 ctime=12345\n',
+    ),
+    {
+      atime: null,
+      charset: null,
+      comment: null,
+      ctime: new Date('1970-01-01T03:25:45.000Z'),
+      gid: null,
+      gname: null,
+      linkpath: '54321',
+      mtime: null,
+      path: '12345',
+      size: null,
+      uid: null,
+      uname: null,
+      dev: null,
+      ino: null,
+      nlink: null,
+      global: false,
+    },
+  )
+  const parsed = Pax.parse(
+    '14 path=12345\n18 linkpath=54321\n13 WAT=12345\n15 ctime=12345\n',
+  )
+  t.equal(typeof parsed.path, 'string')
+  t.equal(typeof parsed.linkpath, 'string')
+  t.type(parsed.ctime, Date)
+  t.end()
+})
+
+t.test('every known key is parsed with the right type', t => {
+  const lines = [
+    'path=1', 'linkpath=2', 'type=3', 'charset=4', 'comment=5',
+    'gname=6', 'uname=7', 'atime=8', 'mtime=9', 'ctime=10', 'size=11',
+    'gid=12', 'uid=13', 'SCHILY.dev=14', 'SCHILY.ino=15',
+    'SCHILY.nlink=16', 'mode=17',
+  ]
+  const str = lines.map(l => {
+    // length prefix includes itself, a space and the trailing newline
+    let n = l.length + 3
+    if (String(n).length + l.length + 2 !== n) {
+      n = String(n + 1).length + l.length + 2
+    }
+    return n + ' ' + l + '\n'
+  }).join('')
+  const kv = Pax.parse(str, null, false)
+  for (const k of ['path', 'linkpath', 'charset', 'comment', 'gname', 'uname']) {
+    t.equal(typeof kv[k], 'string', k)
+  }
+  t.equal(kv.path, '1')
+  t.equal(kv.uname, '7')
+  for (const k of ['atime', 'mtime', 'ctime']) {
+    t.type(kv[k], Date, k)
+  }
+  t.equal(kv.ctime.getTime(), 10000)
+  for (const k of ['size', 'gid', 'uid', 'dev', 'ino', 'nlink']) {
+    t.equal(typeof kv[k], 'number', k)
+  }
+  t.equal(kv.size, 11)
+  t.equal(kv.nlink, 16)
+  t.end()
+})

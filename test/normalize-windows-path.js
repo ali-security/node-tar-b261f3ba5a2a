@@ -12,6 +12,9 @@ t.test('posix', t => {
   const normPath = t.mock('../lib/normalize-windows-path.js')
   t.equal(normPath('/some/path/back\\slashes'), '/some/path/back\\slashes')
   t.equal(normPath('c:\\foo\\bar'), 'c:\\foo\\bar')
+  t.equal(normPath(null), null)
+  t.equal(normPath(undefined), undefined)
+  t.equal(normPath(12345), '12345')
   t.end()
 })
 
@@ -24,5 +27,8 @@ t.test('win32', t => {
   const normPath = t.mock('../lib/normalize-windows-path.js')
   t.equal(normPath('/some/path/back\\slashes'), '/some/path/back/slashes')
   t.equal(normPath('c:\\foo\\bar'), 'c:/foo/bar')
+  t.equal(normPath(null), null)
+  t.equal(normPath(undefined), undefined)
+  t.equal(normPath(12345), '12345')
   t.end()
 })
