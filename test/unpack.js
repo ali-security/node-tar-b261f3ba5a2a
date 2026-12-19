@@ -3600,3 +3600,163 @@ t.test('GHSA-qffp-2rhf-9h96 drive-relative .. escape', t => {
 
   t.end()
 })
+
+t.test('GHSA-9ppj-qmqm-q256 drive-relative symlink .. escape', t => {
+  // A rooted symlink target like `C:../../x` or `/../../x` has no '..'
+  // path part until its root is stripped off, at which point it may point
+  // outside of the extraction directory. Such symlinks must not be created.
+  // Rootless relative symlinks are still left alone.
+  const dir = t.testdir({
+    'target.txt': 'ORIGINAL',
+  })
+  const targetFile = path.resolve(dir, 'target.txt')
+
+  const data = makeTar([
+    {
+      path: 'a/winrootdotsescapelink',
+      type: 'SymbolicLink',
+      linkpath: 'c:..\\..\\..\\..\\foo\\bar',
+    },
+    {
+      path: 'x',
+      type: 'SymbolicLink',
+      linkpath: 'c:..',
+    },
+    {
+      path: 'p/posixdotsescapelink',
+      type: 'SymbolicLink',
+      linkpath: '/../../../foo/bar',
+    },
+    {
+      path: 'a/b/l',
+      type: 'SymbolicLink',
+      linkpath: 'C:../../../target.txt',
+    },
+    {
+      path: '/abs/b/l',
+      type: 'SymbolicLink',
+      linkpath: 'C:../../../target.txt',
+    },
+    {
+      path: 'a/b/ok',
+      type: 'SymbolicLink',
+      linkpath: 'c:../x',
+    },
+    {
+      path: 'a/b/drel',
+      type: 'SymbolicLink',
+      linkpath: 'c:x',
+    },
+    {
+      path: 'rel',
+      type: 'SymbolicLink',
+      linkpath: '../outside',
+    },
+    '',
+    '',
+  ])
+
+  const escapes = 'linkpath escapes extraction directory'
+
+  const check = (out, warnings, t) => {
+    t.strictSame(warnings, [
+      [
+        'TAR_ENTRY_ERROR',
+        escapes,
+        'a/winrootdotsescapelink',
+        normPath('c:..\\..\\..\\..\\foo\\bar'),
+      ],
+      ['TAR_ENTRY_ERROR', escapes, 'x', 'c:..'],
+      [
+        'TAR_ENTRY_ERROR',
+        escapes,
+        'p/posixdotsescapelink',
+        '/../../../foo/bar',
+      ],
+      ['TAR_ENTRY_ERROR', escapes, 'a/b/l', 'C:../../../target.txt'],
+      ['TAR_ENTRY_INFO', 'stripping / from absolute path', 'abs/b/l',
+        '/abs/b/l'],
+      ['TAR_ENTRY_ERROR', escapes, 'abs/b/l', 'C:../../../target.txt'],
+    ])
+
+    // escaping symlinks were not created
+    t.throws(() => fs.lstatSync(path.resolve(out, 'a/winrootdotsescapelink')),
+      'escaping symlink is not created')
+    t.throws(() => fs.lstatSync(path.resolve(out, 'x')),
+      'symlink to exactly .. is not created')
+    t.throws(() => fs.lstatSync(path.resolve(out, 'p/posixdotsescapelink')),
+      'escaping posix-rooted symlink is not created')
+    t.throws(() => fs.lstatSync(path.resolve(out, 'a/b/l')),
+      'escaping drive-relative symlink is not created')
+    t.throws(() => fs.lstatSync(path.resolve(out, 'abs/b/l')),
+      'escaping symlink at a stripped absolute path is not created')
+
+    // writing to the would-be symlink must not clobber the outside target
+    fs.writeFileSync(path.resolve(out, 'a/b/l'), 'PWNED')
+    t.equal(fs.readFileSync(targetFile, 'utf8'), 'ORIGINAL',
+      'file outside extraction directory not overwritten')
+
+    // rooted symlinks that stay inside the extraction directory are fine
+    t.ok(fs.lstatSync(path.resolve(out, 'a/b/ok')).isSymbolicLink(),
+      'non-escaping drive-relative symlink created')
+    t.ok(fs.lstatSync(path.resolve(out, 'a/b/drel')).isSymbolicLink(),
+      'drive-relative symlink without .. created')
+
+    // rootless relative symlinks are left alone
+    const relPath = path.resolve(out, 'rel')
+    t.ok(fs.lstatSync(relPath).isSymbolicLink(), 'relative symlink created')
+    t.equal(normPath(fs.readlinkSync(relPath)), '../outside')
+
+    t.end()
+  }
+
+  t.test('async', t => {
+    const warnings = []
+    const out = path.resolve(dir, 'async')
+    mkdirp.sync(out)
+    new Unpack({
+      cwd: out,
+      onwarn: (c, w, d) =>
+        warnings.push([c, w, d.entry.path, d.linkpath || d.path]),
+    })
+      .on('close', () => check(out, warnings, t))
+      .end(data)
+  })
+
+  t.test('sync', t => {
+    const warnings = []
+    const out = path.resolve(dir, 'sync')
+    mkdirp.sync(out)
+    new UnpackSync({
+      cwd: out,
+      onwarn: (c, w, d) =>
+        warnings.push([c, w, d.entry.path, d.linkpath || d.path]),
+    }).end(data)
+    check(out, warnings, t)
+  })
+
+  t.test('preservePaths allows rooted symlinks with ..', t => {
+    const warnings = []
+    const out = path.resolve(dir, 'preserve')
+    mkdirp.sync(out)
+    new UnpackSync({
+      cwd: out,
+      preservePaths: true,
+      onwarn: (c, w, d) => warnings.push([c, w]),
+    }).end(makeTar([
+      {
+        path: 'a/winrootdotsescapelink',
+        type: 'SymbolicLink',
+        linkpath: 'c:..\\..\\..\\..\\foo\\bar',
+      },
+      '',
+      '',
+    ]))
+    t.strictSame(warnings, [])
+    t.ok(fs.lstatSync(path.resolve(out, 'a/winrootdotsescapelink'))
+      .isSymbolicLink(), 'symlink created with preservePaths')
+    t.end()
+  })
+
+  t.end()
+})
