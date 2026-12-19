@@ -3477,3 +3477,126 @@ t.test('recognize C:.. as a dot path part in hardlink linkpath', t => {
 
   t.end()
 })
+
+t.test('GHSA-qffp-2rhf-9h96 drive-relative .. escape', t => {
+  // Drive-relative paths like `C:../x` have no '..' path part until their
+  // `C:` root is stripped off, at which point they become `../x`, which
+  // points outside of the extraction directory.
+  const dir = t.testdir({
+    'target.txt': 'ORIGINAL DATA',
+  })
+  const targetFile = path.resolve(dir, 'target.txt')
+
+  const data = makeTar([
+    {
+      path: 'l',
+      type: 'Link',
+      linkpath: 'C:../target.txt',
+    },
+    {
+      path: 'l2',
+      type: 'Link',
+      linkpath: 'c:..\\target.txt',
+    },
+    {
+      path: 'C:../target.txt',
+      type: 'File',
+      size: 11,
+    },
+    'OVERWRITTEN',
+    {
+      path: 'c:..\\escape.txt',
+      type: 'File',
+      size: 11,
+    },
+    'OVERWRITTEN',
+    {
+      path: 'C:foo',
+      type: 'File',
+      size: 1,
+    },
+    'y',
+    {
+      path: 'a/winrootdotslink',
+      type: 'SymbolicLink',
+      linkpath: 'c:..\\foo\\bar',
+    },
+    '',
+    '',
+  ])
+
+  const check = (out, warnings, t) => {
+    t.strictSame(warnings, [
+      ['TAR_ENTRY_ERROR', "linkpath contains '..'", 'l', 'C:../target.txt'],
+      [
+        'TAR_ENTRY_ERROR',
+        "linkpath contains '..'",
+        'l2',
+        normPath('c:..\\target.txt'),
+      ],
+      [
+        'TAR_ENTRY_ERROR',
+        "path contains '..'",
+        'C:../target.txt',
+        'C:../target.txt',
+      ],
+      [
+        'TAR_ENTRY_ERROR',
+        "path contains '..'",
+        normPath('c:..\\escape.txt'),
+        normPath('c:..\\escape.txt'),
+      ],
+      ['TAR_ENTRY_INFO', 'stripping C: from absolute path', 'foo', 'C:foo'],
+    ])
+
+    // hardlinks to the drive-relative target were not created
+    t.throws(() => fs.lstatSync(path.resolve(out, 'l')))
+    t.throws(() => fs.lstatSync(path.resolve(out, 'l2')))
+
+    // nothing was written outside of the extraction directory
+    t.equal(fs.readFileSync(targetFile, 'utf8'), 'ORIGINAL DATA')
+    t.throws(() => fs.lstatSync(path.resolve(dir, 'escape.txt')))
+    t.throws(() => fs.lstatSync(path.resolve(out, '..\\escape.txt')))
+
+    // writing to the would-be hardlink must not clobber the target
+    fs.writeFileSync(path.resolve(out, 'l'), 'OVERWRITTEN')
+    t.equal(fs.readFileSync(targetFile, 'utf8'), 'ORIGINAL DATA')
+    t.equal(fs.statSync(targetFile).nlink, 1, 'target was not hardlinked')
+
+    // a drive-relative path without '..' still extracts, minus its root
+    t.equal(fs.readFileSync(path.resolve(out, 'foo'), 'utf8'), 'y')
+
+    // symlinks are left alone
+    t.ok(fs.lstatSync(path.resolve(out, 'a/winrootdotslink')).isSymbolicLink(),
+      'symlink created')
+
+    t.end()
+  }
+
+  t.test('async', t => {
+    const warnings = []
+    const out = path.resolve(dir, 'async')
+    mkdirp.sync(out)
+    new Unpack({
+      cwd: out,
+      onwarn: (c, w, d) =>
+        warnings.push([c, w, d.entry.path, d.linkpath || d.path]),
+    })
+      .on('close', () => check(out, warnings, t))
+      .end(data)
+  })
+
+  t.test('sync', t => {
+    const warnings = []
+    const out = path.resolve(dir, 'sync')
+    mkdirp.sync(out)
+    new UnpackSync({
+      cwd: out,
+      onwarn: (c, w, d) =>
+        warnings.push([c, w, d.entry.path, d.linkpath || d.path]),
+    }).end(data)
+    check(out, warnings, t)
+  })
+
+  t.end()
+})
