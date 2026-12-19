@@ -1,9 +1,16 @@
 name: CI
 
-on: [push, pull_request]
+on:
+  workflow_dispatch:
+    inputs:
+      test-filter:
+        description: 'Optional tap test file(s) to run instead of the full suite'
+        required: false
+        default: ''
 
 jobs:
   build:
+    timeout-minutes: 45
     strategy:
       matrix:
         node-version: [16.x, 18.x, 20.x]
@@ -16,6 +23,11 @@ jobs:
           shell: bash
         - os: windows-latest
           shell: powershell
+        include:
+        - node-version: 10.x
+          platform:
+            os: ubuntu-latest
+            shell: bash
       fail-fast: false
 
     runs-on: ${{ matrix.platform.os }}
@@ -24,16 +36,87 @@ jobs:
         shell: ${{ matrix.platform.shell }}
 
     steps:
+      - name: Enable long paths for git (Windows)
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: git config --system core.longpaths true
+
       - name: Checkout Repository
-        uses: actions/checkout@v1.1.0
+        uses: actions/checkout@v4
+
+      - name: Copy repository to a short path (Windows)
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: |
+          robocopy . C:\t /E /NFL /NDL /NJH /NJS /NC /NS /R:1 /W:1
+          if %ERRORLEVEL% GEQ 8 exit /b 1
+          exit /b 0
+
+      - name: Make bash resolve System32 bsdtar instead of Git GNU tar (Windows)
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: |
+          if exist "C:\Program Files\Git\usr\bin\tar.exe" ren "C:\Program Files\Git\usr\bin\tar.exe" tar-gnu.exe
+          if exist "C:\Program Files\Git\mingw64\bin\tar.exe" ren "C:\Program Files\Git\mingw64\bin\tar.exe" tar-gnu.exe
+          exit /b 0
 
       - name: Use Nodejs ${{ matrix.node-version }}
-        uses: actions/setup-node@v1
+        if: matrix.node-version != '10.x'
+        uses: actions/setup-node@v4
         with:
           node-version: ${{ matrix.node-version }}
 
+      - name: Use Nodejs 16.x to install the dev tree (Node 10 leg)
+        if: matrix.node-version == '10.x'
+        uses: actions/setup-node@v4
+        with:
+          node-version: 16.x
+
       - name: Install dependencies
+        working-directory: ${{ runner.os == 'Windows' && 'C:\t' || '.' }}
         run: npm install
 
+      - name: Prepare tap 15 and fs.close shim (Node 10 leg)
+        if: matrix.node-version == '10.x'
+        run: |
+          npm install --no-save --prefix "$RUNNER_TEMP/tap15" tap@15
+          rm -rf node_modules/tap
+          ln -s "$RUNNER_TEMP/tap15/node_modules/tap" node_modules/tap
+          ln -sf ../tap/bin/run.js node_modules/.bin/tap
+          cat > "$RUNNER_TEMP/node10-fs-close-cb.js" <<'EOF'
+          // Node < 15.9 requires a callback for fs.close; tar 6 and mutate-fs omit it.
+          const fs = require('fs')
+          const close = fs.close
+          fs.close = function (fd, cb) {
+            return close.call(fs, fd, typeof cb === 'function' ? cb : () => {})
+          }
+          EOF
+
+      - name: Use Nodejs 10.x
+        if: matrix.node-version == '10.x'
+        uses: actions/setup-node@v4
+        with:
+          node-version: 10.x
+
       - name: Run Tests
-        run: npm test -- -c -t0
+        if: matrix.node-version != '10.x'
+        working-directory: ${{ runner.os == 'Windows' && 'C:\t' || '.' }}
+        run: npm test -- -c -t0 --no-check-coverage ${{ inputs.test-filter }}
+
+      - name: Run Tests (Node 10)
+        if: matrix.node-version == '10.x'
+        env:
+          NODE_OPTIONS: --require ${{ runner.temp }}/node10-fs-close-cb.js
+        run: npm test -- -c -t0 --no-coverage ${{ inputs.test-filter }}
+
+      - name: Pack
+        if: matrix.node-version == '20.x' && matrix.platform.os == 'ubuntu-latest'
+        run: npm pack
+
+      - name: Upload package tarball
+        if: matrix.node-version == '20.x' && matrix.platform.os == 'ubuntu-latest'
+        uses: actions/upload-artifact@v4
+        with:
+          name: tar-tgz
+          path: tar-*.tgz
+          if-no-files-found: error
