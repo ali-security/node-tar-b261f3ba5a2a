@@ -3296,3 +3296,184 @@ t.test('excessively deep subfolder nesting', async t => {
     check(t, 64)
   })
 })
+
+t.test('GHSA-34x7-hfp2-rc4v hardlink .. escape', t => {
+  // Hardlinks with '..' in linkpath should be rejected
+  // Symlinks with '..' are allowed (for valid relative symlinks)
+  const dir = t.testdir()
+  const out = path.resolve(dir, 'out')
+  const secretFile = path.resolve(dir, 'secret.txt')
+
+  mkdirp.sync(out)
+  fs.writeFileSync(secretFile, 'ORIGINAL DATA')
+
+  // Create tar with hardlink that tries to escape via ..
+  const data = makeTar([
+    {
+      path: 'exploit_hard',
+      type: 'Link',
+      linkpath: '../secret.txt',
+    },
+    {
+      path: 'sub/',
+      type: 'Directory',
+    },
+    {
+      path: 'sub/nested_hard',
+      type: 'Link',
+      linkpath: '../../secret.txt',
+    },
+    {
+      path: 'valid_sym',
+      type: 'SymbolicLink',
+      linkpath: '../secret.txt',
+    },
+    '',
+    '',
+  ])
+
+  t.test('async', t => {
+    const warnings = []
+    const asyncOut = path.resolve(out, 'async')
+    mkdirp.sync(asyncOut)
+    new Unpack({
+      cwd: asyncOut,
+      onwarn: (c, w, d) => warnings.push([w, d]),
+    }).on('end', () => {
+      // Should have warned about hardlinks with ..
+      t.ok(warnings.some(w => w[0] === "linkpath contains '..'"),
+        'warned about hardlink with ..')
+
+      // Hardlinks should not have been created
+      t.throws(() => fs.lstatSync(path.resolve(asyncOut, 'exploit_hard')))
+      t.throws(() => fs.lstatSync(path.resolve(asyncOut, 'sub/nested_hard')))
+
+      // Secret file should be untouched
+      t.equal(fs.readFileSync(secretFile, 'utf8'), 'ORIGINAL DATA')
+
+      // Writing to the would-be link must not clobber the target
+      fs.writeFileSync(path.resolve(asyncOut, 'sub/nested_hard'), 'OVERWRITTEN')
+      t.equal(fs.readFileSync(secretFile, 'utf8'), 'ORIGINAL DATA')
+
+      // Symlink with .. should be allowed (relative symlinks are valid)
+      const symPath = path.resolve(asyncOut, 'valid_sym')
+      t.ok(fs.lstatSync(symPath).isSymbolicLink(), 'symlink created')
+      t.equal(normPath(fs.readlinkSync(symPath)), '../secret.txt')
+
+      t.end()
+    }).end(data)
+  })
+
+  t.test('sync', t => {
+    const warnings = []
+    const syncOut = path.resolve(out, 'sync')
+    mkdirp.sync(syncOut)
+    new UnpackSync({
+      cwd: syncOut,
+      onwarn: (c, w, d) => warnings.push([w, d]),
+    }).end(data)
+
+    // Should have warned about hardlinks with ..
+    t.ok(warnings.some(w => w[0] === "linkpath contains '..'"),
+      'warned about hardlink with ..')
+
+    // Hardlinks should not have been created
+    t.throws(() => fs.lstatSync(path.resolve(syncOut, 'exploit_hard')))
+    t.throws(() => fs.lstatSync(path.resolve(syncOut, 'sub/nested_hard')))
+
+    // Secret file should be untouched
+    t.equal(fs.readFileSync(secretFile, 'utf8'), 'ORIGINAL DATA')
+
+    // Writing to the would-be link must not clobber the target
+    fs.writeFileSync(path.resolve(syncOut, 'sub/nested_hard'), 'OVERWRITTEN')
+    t.equal(fs.readFileSync(secretFile, 'utf8'), 'ORIGINAL DATA')
+
+    // Symlink with .. should be allowed (relative symlinks are valid)
+    const symPath = path.resolve(syncOut, 'valid_sym')
+    t.ok(fs.lstatSync(symPath).isSymbolicLink(), 'symlink created')
+    t.equal(normPath(fs.readlinkSync(symPath)), '../secret.txt')
+
+    t.end()
+  })
+
+  t.end()
+})
+
+t.test('recognize C:.. as a dot path part in hardlink linkpath', t => {
+  if (process.platform !== 'win32') {
+    process.env.TESTING_TAR_FAKE_PLATFORM = 'win32'
+    t.teardown(() => {
+      delete process.env.TESTING_TAR_FAKE_PLATFORM
+    })
+  }
+  const Unpack = t.mock('../lib/unpack.js', {
+    path: {
+      ...path.win32,
+      win32: path.win32,
+      posix: path.posix,
+    },
+  })
+  const UnpackSync = Unpack.Sync
+
+  const data = makeTar([
+    {
+      type: 'File',
+      path: 'foo',
+      size: 1,
+    },
+    'y',
+    {
+      type: 'Link',
+      path: 'evil',
+      linkpath: 'C:../x/y/z',
+    },
+    {
+      type: 'Link',
+      path: 'evil2',
+      linkpath: 'x:..\\y\\z',
+    },
+    {
+      type: 'Link',
+      path: 'bar',
+      linkpath: 'foo',
+    },
+    '',
+    '',
+  ])
+
+  const check = (path, warnings, t) => {
+    t.equal(fs.readFileSync(`${path}/bar`, 'utf8'), 'y')
+    t.throws(() => fs.lstatSync(`${path}/evil`))
+    t.throws(() => fs.lstatSync(`${path}/evil2`))
+    t.strictSame(warnings, [
+      ['TAR_ENTRY_ERROR', "linkpath contains '..'", 'evil', 'C:../x/y/z'],
+      ['TAR_ENTRY_ERROR', "linkpath contains '..'", 'evil2', 'x:../y/z'],
+    ])
+    t.end()
+  }
+
+  t.test('async', t => {
+    const warnings = []
+    const path = t.testdir()
+    new Unpack({
+      cwd: path,
+      onwarn: (c, w, { entry, linkpath }) =>
+        warnings.push([c, w, entry.path, linkpath]),
+    })
+      .on('close', () => check(path, warnings, t))
+      .end(data)
+  })
+
+  t.test('sync', t => {
+    const warnings = []
+    const path = t.testdir()
+    new UnpackSync({
+      cwd: path,
+      onwarn: (c, w, { entry, linkpath }) =>
+        warnings.push([c, w, entry.path, linkpath]),
+    }).end(data)
+    check(path, warnings, t)
+  })
+
+  t.end()
+})
