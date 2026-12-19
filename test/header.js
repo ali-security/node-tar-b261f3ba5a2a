@@ -658,6 +658,12 @@ t.test('do not apply ex/gex to meta entries', t => {
       t.equal(h.ino, undefined, `expect ${type} to ignore extended header`)
     }
   }
+  t.end()
+})
 
+t.test('no negative size', t => {
+  const i = new Header({ size: -1000 })
+  // stubbornly refuse
+  t.equal(i.size, null)
   t.end()
 })
