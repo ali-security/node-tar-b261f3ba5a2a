@@ -4,9 +4,10 @@ const t = require('tap')
 if (process.platform === 'win32') {
   process.env.TESTING_TAR_FAKE_PLATFORM = 'posix'
 }
-const { reserve } = t.mock('../lib/path-reservations.js', {
+const pathReservations = t.mock('../lib/path-reservations.js', {
   path: require('path').posix,
-})()
+})
+const { reserve } = pathReservations()
 delete process.env.TESTING_TAR_FAKE_PLATFORM
 if (process.platform !== 'win32') {
   process.env.TESTING_TAR_FAKE_PLATFORM = 'win32'
@@ -187,4 +188,51 @@ t.test('on windows, everything collides with everything', t => {
   }
   t.equal(reserve(['some/path'], f1), true)
   t.equal(reserve(['other/path'], f2), false)
+})
+
+t.test('the root waits for a task below it, and the reverse', t => {
+  const { reserve } = pathReservations()
+  const log = []
+  const task = name => done => {
+    log.push(`${name} start`)
+    setTimeout(() => {
+      log.push(`${name} end`)
+      done()
+      if (name === 'after') {
+        t.strictSame(log, [
+          'below start',
+          'below end',
+          'root start',
+          'root end',
+          'after start',
+          'after end',
+        ])
+        t.end()
+      }
+    })
+  }
+  t.equal(reserve(['/a/b'], task('below')), true)
+  t.equal(reserve(['/'], task('root')), false)
+  t.equal(reserve(['/c'], task('after')), false)
+})
+
+// A path uses memory for its own parts, and not for each of its
+// parent paths. GHSA-7c32-79xj-j3jp.
+t.test('long paths with many parts use little memory', t => {
+  const { reserve } = pathReservations()
+  const path = i =>
+    Array.from({ length: 1024 }, () => `${i}`.padEnd(31, 'b')).join('/')
+  const held = []
+  const before = process.memoryUsage().heapUsed
+  for (let i = 0; i < 16; i++) {
+    t.equal(reserve([path(i)], done => held.push(done)), true)
+  }
+  const used = process.memoryUsage().heapUsed - before
+  held.forEach(done => done())
+  // 16 paths of 32 KiB. A string for each parent path of each one
+  // would be more than 250 MiB.
+  t.ok(used < 64 * 1024 * 1024, `${used} bytes`)
+  // The reservations are released, so the paths can be used again.
+  t.equal(reserve([path(0)], done => done()), true)
+  t.end()
 })

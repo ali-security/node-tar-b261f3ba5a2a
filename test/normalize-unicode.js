@@ -37,3 +37,24 @@ t.test('normalize with strip slashes', t => {
   }
   t.end()
 })
+
+// A long path is not kept in the cache. GHSA-7c32-79xj-j3jp.
+t.test('a long string', t => {
+  const long1 = (cafe1 + '/').repeat(100)
+  const long2 = (cafe2 + '/').repeat(100)
+  t.equal(normalize(long1), normalize(long2))
+  t.equal(normalize(long1), 'CAFÉ/'.repeat(100))
+  t.end()
+})
+
+t.test('long strings do not stay in memory', t => {
+  const before = process.memoryUsage().heapUsed
+  for (let i = 0; i < 1024; i++) {
+    normalize(`${i}/`.padEnd(64 * 1024, 'x'))
+  }
+  const used = process.memoryUsage().heapUsed - before
+  // 1024 strings of 64 KiB. A cache of each one and its result would
+  // be more than 128 MiB.
+  t.ok(used < 64 * 1024 * 1024, `${used} bytes`)
+  t.end()
+})
