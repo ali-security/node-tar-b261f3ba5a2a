@@ -93,6 +93,40 @@ t.test('unicode shenanigans', t => {
   t.notOk(reserve([cafePath2], cafe2))
 })
 
+t.test('case folding shenanigans', t => {
+  // case-insensitive filesystems such as macOS APFS fold ligatures and
+  // special characters into their expanded spellings, so each pair here
+  // refers to the same file on disk, and the reservations must collide.
+  const pairs = [
+    ['ﬀ', 'ff'], // LATIN SMALL LIGATURE FF
+    ['ﬃ', 'FFI'], // LATIN SMALL LIGATURE FFI
+    ['ß', 'SS'], // LATIN SMALL LETTER SHARP S
+    ['ſ', 's'], // LATIN SMALL LETTER LONG S
+  ]
+  t.plan(pairs.length)
+  for (const [folded, expanded] of pairs) {
+    t.test(`${folded} => ${expanded}`, t => {
+      let didFolded = false
+      let didExpanded = false
+      const f = done => {
+        t.equal(didFolded, false, 'did folded only once')
+        t.equal(didExpanded, false, 'did folded before expanded')
+        didFolded = true
+        setTimeout(done)
+      }
+      const e = done => {
+        t.equal(didFolded, true, 'did folded before expanded')
+        t.equal(didExpanded, false, 'did expanded only once')
+        didExpanded = true
+        done()
+        t.end()
+      }
+      t.ok(reserve([`l/i/g/${folded}`], f), 'folded spelling starts right away')
+      t.notOk(reserve([`l/i/g/${expanded}`], e), 'expanded spelling waits')
+    })
+  }
+})
+
 t.test('absolute paths and trailing slash', t => {
   let calledA1 = false
   let calledA2 = false
